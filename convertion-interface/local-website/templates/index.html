@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ initial_theme }}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Offline Document Converter</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div>
+          <h1 class="brand-title">Locenvor</h1>
+          <p class="brand-subtitle">Your local, offline, private Document converter</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button
+          id="theme-toggle-btn"
+          type="button"
+          class="btn-theme-toggle"
+          aria-label="Toggle dark or light mode"
+          aria-pressed="{{ 'true' if initial_theme == 'dark' else 'false' }}"
+        >
+          <span id="theme-toggle-icon" class="theme-icon" aria-hidden="true"></span>
+          <span id="theme-toggle-label">{{ 'Light mode' if initial_theme == 'dark' else 'Dark mode' }}</span>
+        </button>
+        <button id="close-site-btn" type="button" class="btn-close-site">Close site</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="workspace">
+      <section class="card" aria-label="Source Input">
+        <div class="card-header">
+          <div class="step-badge">1</div>
+          <h2 class="card-title">Choose file</h2>
+        </div>
+
+        <div>
+          <input id="file-input" type="file" class="hidden">
+
+          <div id="dropzone" class="dropzone ready" role="button" tabindex="0" aria-disabled="false">
+            <p id="drop-title" class="drop-title">Drop a file here</p>
+            <p id="drop-sub" class="drop-sub">Auto-detects Word, Excel, PowerPoint, PDF, or Image</p>
+            <button id="select-file-btn" type="button" class="btn-primary">Select File</button>
+          </div>
+
+          <div id="file-card" class="file-card hidden">
+            <div class="file-meta">
+              <div id="file-ext-badge" class="ext-badge">PDF</div>
+              <div class="file-info">
+                <div id="file-name" class="file-name"></div>
+                <div class="file-sub-row">
+                  <span id="file-size" class="file-size"></span>
+                  <span id="file-detected-pill" class="detected-pill hidden"></span>
+                </div>
+              </div>
+            </div>
+            <button id="remove-file-btn" type="button" class="btn-secondary">Remove / Change</button>
+          </div>
+
+          <div id="input-error" class="alert-error input-error-spacing hidden"></div>
+        </div>
+
+        <div class="or-divider"><span>or</span></div>
+
+        <div class="manual-toggle-row">
+          <button
+            id="manual-toggle-btn"
+            type="button"
+            class="btn-toggle"
+            aria-expanded="false"
+            aria-controls="manual-type-panel"
+          >Select file type manually</button>
+        </div>
+
+        <div id="manual-type-panel" class="manual-panel hidden">
+          <p class="section-label">Choose source file type</p>
+          <div id="source-grid" class="source-grid"></div>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Output and Download">
+        <div class="card-header">
+          <div class="step-badge">2</div>
+          <h2 class="card-title">Select document type to convert</h2>
+        </div>
+
+        <div>
+          <div id="target-grid" class="format-grid"></div>
+        </div>
+
+        <div id="pdf-engine-box" class="engine-box hidden">
+          <p class="section-label">PDF → DOCX Engine</p>
+          <div class="engine-grid">
+            <button type="button" class="choice-btn active" data-pdf-mode="classic">
+              <span class="choice-title">Classic</span>
+              <span class="choice-sub">pdf2docx — fast, simple layouts</span>
+            </button>
+            <button type="button" class="choice-btn" data-pdf-mode="ml">
+              <span class="choice-title">ML Hybrid</span>
+              <span class="choice-sub">PyMuPDF + ONNX layout</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="image-engine-box" class="engine-box hidden">
+          <p class="section-label">Image → DOCX Mode</p>
+          <div class="engine-grid">
+            <button type="button" class="choice-btn active" data-image-mode="ocr">
+              <span class="choice-title">OCR Editable Text</span>
+              <span class="choice-sub">Extract text with Tesseract</span>
+            </button>
+            <button type="button" class="choice-btn" data-image-mode="embed">
+              <span class="choice-title">Embed Image</span>
+              <span class="choice-sub">Place image directly in DOCX</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="convert-btn" type="button" class="btn-primary btn-convert" disabled>
+          <span id="convert-btn-label">Convert File</span>
+        </button>
+
+        <div>
+          <p class="section-label">Output</p>
+          <div id="output-box" class="output-box">
+            <p class="output-placeholder">Your converted file will appear here ready to download.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script id="formats-data" type="application/json">{{ formats_json | safe }}</script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+/convertion-interface/cli/__pycache__
+/convertion-interface/cli/converters/__pycache__
+/convertion-interface/cli/ml/__pycache__
+/convertion-interface/local-website/__pycache__
+/__pycache__
+/logs
+/notes
+/test-samples
+/config/core_state.json
+/config/settings.json
+GEMINI.md
+.venv
+
