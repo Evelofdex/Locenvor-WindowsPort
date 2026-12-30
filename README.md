@@ -1,6 +1,6 @@
 ![Locenvor — Offline, Local, Private Document Converter](assets/readme/locenvor-banner.png)
 
-Loncenvor's official windows port, A 100% offline, local **Windows** document converter
+Locenvor's official windows port, A 100% offline, local **Windows** document converter
 
 And the most important thing, it is free and private, meaning no files ever leave your machine or get read by anyone else.
 
@@ -31,14 +31,15 @@ Windows already includes the core fonts (`Arial`, `Times New Roman`, `Calibri`, 
 
 ## How to Install
 
-1. Clone or download this repository and then go inside the folder you just cloned/donwloaded(which is `Locenvor-WindowsPort`) 
-2. Then double click `setup.bat`
-3. After that you go into Window's search bar or where ever, and search for "Locenvor", it should appear and you simply click it
-4. After that, your default browser would pops out and opens a `http://localhost:3000` which is where you would use Locenvor
-5. Enjoy using Locenvor!
+1. Clone or download this repository (**Code → Download ZIP**). If you downloaded the ZIP, **extract it first** before opening the folder (it may be named `Locenvor-WindowsPort-main` instead of `Locenvor-WindowsPort`)
+2. Open the extracted folder and double-click `setup.bat`
+3. After that, open the Windows search bar, search for "Locenvor", and click it
+4. *(First run only)* A one-time setup window will appear to install LibreOffice, Tesseract OCR, Ghostscript, and Python packages (Windows may show normal permission popups for those installers) — after that, future launches open straight away with no setup window
+5. Your default browser pops out and opens `http://localhost:3000`, which is where you use Locenvor
+6. Enjoy using Locenvor!
 
 
-## Details on What It Does, Advance user
+## Details on What It Does, Advanced users
 
 `setup.bat` basically run `install.py` for you which it copies the application files into per-user Windows locations (no administrator required for copying):
 
@@ -69,13 +70,12 @@ If you run into an issue, feel free to reach out via Discord (linked on my GitHu
 
 ## Updating
 
-- Pull the latest changes with(note: run this while your terminal is within `Locenvor-WindwosPort` folder):
+- Pull the latest changes with (note: run this while your terminal is within the `Locenvor-WindowsPort` folder):
 ```powershell
 git pull
 ```
 
-
-(or re-clone) and double click `setup.bat`:
+Then double-click `setup.bat` (or simply download the latest ZIP from GitHub, extract it, and double-click `setup.bat` — no git needed!).
 
 `install.py` replaces the app files, launcher, and Start Menu shortcut while **preserving** your existing `.venv\`, `config\`, and `logs\` so you don't need to reinstall dependencies or lose settings.
 
@@ -158,11 +158,12 @@ Not feeling like to use Locenvor anymore? Then simply run inside your terminal t
 locenvor --uninstall
 ```
 
-Or from the cloned repo:
+Or from the cloned/extracted repo folder:
 
 ```powershell
 python install.py --uninstall
 ```
+*(or `setup.bat --uninstall`)*
 
 This stops any running local server, removes the Start Menu shortcut, removes the `bin` folder from your user `PATH`, and deletes `%LOCALAPPDATA%\Locenvor\`.
 
