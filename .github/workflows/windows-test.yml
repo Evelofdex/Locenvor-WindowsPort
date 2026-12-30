@@ -123,22 +123,31 @@ jobs:
           }
           Write-Host "install.py install / shortcut / PATH / update / uninstall checks passed!"
 
-      - name: Verify Windows Core Fonts & winget package IDs
+      - name: Verify Windows Core Fonts, winget IDs & Ghostscript release URL
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           @'
           import check_deps
+
           ok, detail = check_deps.check_windows_core_fonts()
           print("Windows Core Fonts:", ok, detail)
           assert ok, detail
+
+          gs_name, gs_url = check_deps.resolve_latest_ghostscript_installer_url()
+          print("Ghostscript release asset:", gs_name, gs_url)
+          assert gs_name.lower().endswith("w64.exe"), gs_name
+          assert gs_url.startswith("https://"), gs_url
           '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "Core fonts or Ghostscript release URL check failed ($LASTEXITCODE)" }
 
           if (Get-Command winget -ErrorAction SilentlyContinue) {
-            foreach ($id in @("TheDocumentFoundation.LibreOffice", "UB-Mannheim.TesseractOCR", "ArtifexSoftware.GhostScript")) {
+            foreach ($id in @("TheDocumentFoundation.LibreOffice", "UB-Mannheim.TesseractOCR")) {
               Write-Host "Checking winget ID: $id"
-              winget show --id $id -e --accept-source-agreements
+              winget show --id $id -e --source winget --accept-source-agreements
               if ($LASTEXITCODE -ne 0) {
                 Write-Warning "winget lookup returned exit code $LASTEXITCODE for $id (may be unavailable on this runner)"
+                $global:LASTEXITCODE = 0
               }
             }
           } else {

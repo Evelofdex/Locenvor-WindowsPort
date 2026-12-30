@@ -19,10 +19,14 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -497,7 +501,6 @@ def build_dependencies() -> list[Dependency]:
             description="PDF compression presets & optimization (also used by ocrmypdf)",
             check_fn=check_tool(win_env.find_ghostscript, "Ghostscript (gswin64c)", ["--version"]),
             system_pkgs={
-                "winget": ["ArtifexSoftware.GhostScript"],
                 "choco": ["ghostscript"],
                 "scoop": ["ghostscript"],
             },
@@ -721,6 +724,75 @@ def _winget_bin() -> str:
     return "winget"
 
 
+GHOSTSCRIPT_RELEASES_API = (
+    "https://api.github.com/repos/ArtifexSoftware/ghostpdl-downloads/releases/latest"
+)
+GHOSTSCRIPT_RELEASES_PAGE = (
+    "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases"
+)
+_GS_INSTALLER_RE = re.compile(r"gs\d+w64\.exe", re.IGNORECASE)
+
+
+def resolve_latest_ghostscript_installer_url(timeout: float = 15.0) -> tuple[str, str]:
+    """Return (filename, download_url) for the latest 64-bit Windows Ghostscript installer."""
+    req = urllib.request.Request(
+        GHOSTSCRIPT_RELEASES_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Locenvor-Windows-Setup",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    assets = data.get("assets") if isinstance(data, dict) else None
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name", ""))
+            url = str(asset.get("browser_download_url", ""))
+            if url and _GS_INSTALLER_RE.fullmatch(name):
+                return name, url
+
+    raise RuntimeError(
+        "Could not find a 64-bit Windows Ghostscript installer (gs*w64.exe) "
+        f"in the latest release at {GHOSTSCRIPT_RELEASES_PAGE}"
+    )
+
+
+def install_ghostscript_from_github() -> int:
+    """Download and launch the official Artifex 64-bit Ghostscript setup wizard."""
+    print(bold(cyan("Resolving latest official Ghostscript 64-bit installer...")))
+    try:
+        filename, download_url = resolve_latest_ghostscript_installer_url()
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError, RuntimeError) as exc:
+        print(bold(red(f"Error resolving Ghostscript installer: {exc}")), file=sys.stderr)
+        print(dim(f"Please install Ghostscript 64-bit manually from: {GHOSTSCRIPT_RELEASES_PAGE}"), file=sys.stderr)
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix="locenvor_gs_", ignore_cleanup_errors=True) as td:
+        installer_path = Path(td) / filename
+        print(f"Downloading {filename}...")
+        req = urllib.request.Request(
+            download_url,
+            headers={"User-Agent": "Locenvor-Windows-Setup"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60.0) as resp:
+                with installer_path.open("wb") as fh:
+                    shutil.copyfileobj(resp, fh)
+        except (OSError, urllib.error.URLError) as exc:
+            print(bold(red(f"Error downloading Ghostscript installer: {exc}")), file=sys.stderr)
+            print(dim(f"Please download and install it manually from: {GHOSTSCRIPT_RELEASES_PAGE}"), file=sys.stderr)
+            return 1
+
+        print(bold("\nOpening the official Artifex Ghostscript 64-bit setup wizard..."))
+        print(dim("  Please click Next -> I Agree -> Install -> Finish in the installer window."))
+        proc = subprocess.run([str(installer_path)], check=False)
+        return proc.returncode
+
+
 def build_install_commands(
     missing: list[CheckResult],
     all_results: list[CheckResult],
@@ -728,11 +800,17 @@ def build_install_commands(
 ) -> tuple[list[str], list[str], list[list[str]]]:
     """Return (system_packages, python_packages, shell_commands)."""
     sys_pkgs: list[str] = []
+    mgr_pkgs: list[str] = []
     py_pkgs: list[str] = []
+    gs_missing = False
 
     for item in missing:
+        if item.dep.dep_id == "ghostscript":
+            gs_missing = True
         if item.dep.system_pkgs and pkg_mgr and pkg_mgr in item.dep.system_pkgs:
             for pkg in item.dep.system_pkgs[pkg_mgr]:
+                if pkg not in mgr_pkgs:
+                    mgr_pkgs.append(pkg)
                 if pkg not in sys_pkgs:
                     sys_pkgs.append(pkg)
         if item.dep.pip_pkg and item.dep.pip_pkg not in py_pkgs:
@@ -747,10 +825,10 @@ def build_install_commands(
 
     commands: list[list[str]] = []
 
-    if sys_pkgs and pkg_mgr:
+    if mgr_pkgs and pkg_mgr:
         if pkg_mgr == "winget":
             winget_exe = _winget_bin()
-            for pkg in sys_pkgs:
+            for pkg in mgr_pkgs:
                 commands.append(
                     [
                         winget_exe,
@@ -758,14 +836,22 @@ def build_install_commands(
                         "--id",
                         pkg,
                         "-e",
+                        "--source",
+                        "winget",
                         "--accept-package-agreements",
                         "--accept-source-agreements",
                     ]
                 )
         elif pkg_mgr == "choco":
-            commands.append(["choco", "install", "-y", *sys_pkgs])
+            commands.append(["choco", "install", "-y", *mgr_pkgs])
         elif pkg_mgr == "scoop":
-            commands.append(["scoop", "install", *sys_pkgs])
+            commands.append(["scoop", "install", *mgr_pkgs])
+
+    # Ghostscript is not hosted in the official winget repository (interactive-only installer),
+    # so download and launch Artifex's official 64-bit Windows release installer when not using choco/scoop.
+    if gs_missing and pkg_mgr not in {"choco", "scoop"}:
+        sys_pkgs.append("Ghostscript 64-bit (official Artifex installer)")
+        commands.append([sys.executable, str(Path(__file__).resolve()), "--install-ghostscript"])
 
     if py_pkgs:
         uv_bin = shutil.which("uv")
@@ -792,7 +878,7 @@ def _print_manual_windows_downloads() -> None:
     print(dim("\n  Manual download links:"))
     print(dim("    - LibreOffice:    https://www.libreoffice.org/download/"))
     print(dim("    - Tesseract OCR:  https://github.com/UB-Mannheim/tesseract/wiki"))
-    print(dim("    - Ghostscript:    https://www.ghostscript.com/releases/gsdnld.html"))
+    print(dim(f"    - Ghostscript:    {GHOSTSCRIPT_RELEASES_PAGE}"))
 
 
 def execute_install_prompt(
@@ -927,11 +1013,18 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Dependency check script for Offline Document Converter."
     )
+    parser.add_argument(
+        "--install-ghostscript",
+        action="store_true",
+        help="Download and launch the official Artifex 64-bit Windows Ghostscript installer.",
+    )
     return parser.parse_args()
 
 
 def main() -> int:
-    parse_args()
+    args = parse_args()
+    if args.install_ghostscript:
+        return install_ghostscript_from_github()
     exit_code, _ = run_interactive_setup()
     return exit_code
 
