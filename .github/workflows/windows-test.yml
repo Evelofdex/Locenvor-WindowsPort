@@ -1,0 +1,412 @@
+name: Windows Test Suite
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  installer-and-checks:
+    name: Installer, Shortcut & Core Checks
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Syntax & Python 3.11 compatibility check
+        shell: pwsh
+        run: |
+          @'
+          import ast
+          import py_compile
+          from pathlib import Path
+
+          py_files = sorted(Path(".").rglob("*.py"))
+          print(f"Checking {len(py_files)} Python files...")
+          errors = []
+          for p in py_files:
+              py_compile.compile(str(p), doraise=True)
+              src = p.read_text(encoding="utf-8")
+              tree = ast.parse(src, filename=str(p))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.FormattedValue):
+                      seg = ast.get_source_segment(src, node.value)
+                      if seg and "\\" in seg:
+                          errors.append((str(p), node.lineno, seg))
+          if errors:
+              for item in errors:
+                  print("PY3.11 F-STRING BACKSLASH:", item)
+              raise SystemExit(1)
+          print("Syntax and Python 3.11 f-string checks passed.")
+          '@ | python -
+
+      - name: Test install.py, Start Menu shortcut, PATH, update & uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $instDir = Join-Path $env:LOCALAPPDATA "Locenvor"
+          $binDir = Join-Path $instDir "bin"
+          $launcher = Join-Path $binDir "locenvor.cmd"
+          $shortcutPath = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Locenvor.lnk"
+
+          # 1. Fresh install
+          python install.py -y
+          if ($LASTEXITCODE -ne 0) { throw "install.py failed with exit code $LASTEXITCODE" }
+
+          foreach ($rel in @("core.py", "win_env.py", "check_deps.py", "fast_checkDeps.py", "install.py", "LICENSE", "assets\locenvor.ico", "bin\locenvor.cmd")) {
+            $full = Join-Path $instDir $rel
+            if (-not (Test-Path $full)) { throw "Missing installed file: $full" }
+          }
+
+          # 2. Verify Start Menu / Windows Search shortcut
+          if (-not (Test-Path $shortcutPath)) { throw "Missing Start Menu shortcut: $shortcutPath" }
+          $wsh = New-Object -ComObject WScript.Shell
+          $sc = $wsh.CreateShortcut($shortcutPath)
+          Write-Host "Shortcut TargetPath:       $($sc.TargetPath)"
+          Write-Host "Shortcut Arguments:        $($sc.Arguments)"
+          Write-Host "Shortcut WorkingDirectory: $($sc.WorkingDirectory)"
+          Write-Host "Shortcut IconLocation:     $($sc.IconLocation)"
+          if ($sc.TargetPath.ToLower() -notmatch "pythonw\.exe$") { throw "Shortcut TargetPath should end with pythonw.exe" }
+          if ($sc.Arguments -notmatch "--gui") { throw "Shortcut Arguments should contain --gui" }
+          if ($sc.WorkingDirectory.TrimEnd('\').ToLower() -ne $instDir.TrimEnd('\').ToLower()) {
+            throw "Shortcut WorkingDirectory mismatch"
+          }
+          if ($sc.IconLocation -notmatch "locenvor\.ico") { throw "Shortcut IconLocation should reference locenvor.ico" }
+
+          # 3. Verify HKCU PATH entry
+          $userPath = (Get-ItemProperty -Path "HKCU:\Environment" -Name "Path").Path
+          $pathParts = $userPath -split ";" | ForEach-Object { $_.Trim().TrimEnd('\').ToLower() }
+          if ($pathParts -notcontains $binDir.TrimEnd('\').ToLower()) {
+            throw "HKCU:\Environment\Path does not contain $binDir (got: $userPath)"
+          }
+
+          # 4. Run launcher --help
+          $helpOut = & $launcher --help
+          if ($LASTEXITCODE -ne 0) { throw "locenvor.cmd --help failed with exit code $LASTEXITCODE" }
+          if (($helpOut -join "`n") -notmatch "via locenvor or python core\.py") {
+            throw "Unexpected --help output: $helpOut"
+          }
+
+          # 5. Test update preserves .venv, config, and logs
+          New-Item -ItemType Directory -Force -Path (Join-Path $instDir ".venv\Scripts") | Out-Null
+          Set-Content -Path (Join-Path $instDir ".venv\Scripts\python.exe") -Value "dummy" -NoNewline
+          Set-Content -Path (Join-Path $instDir "config\settings.json") -Value '{"theme": "dark"}' -NoNewline
+          Set-Content -Path (Join-Path $instDir "logs\web_server.log") -Value "keep-me" -NoNewline
+
+          python install.py -y
+          if ($LASTEXITCODE -ne 0) { throw "update install.py failed with exit code $LASTEXITCODE" }
+          if ((Get-Content (Join-Path $instDir ".venv\Scripts\python.exe") -Raw) -ne "dummy") { throw ".venv not preserved" }
+          if ((Get-Content (Join-Path $instDir "config\settings.json") -Raw) -notmatch "dark") { throw "config not preserved" }
+          if ((Get-Content (Join-Path $instDir "logs\web_server.log") -Raw) -ne "keep-me") { throw "logs not preserved" }
+
+          # 6. Clean uninstall
+          python install.py --uninstall -y
+          if ($LASTEXITCODE -ne 0) { throw "uninstall failed with exit code $LASTEXITCODE" }
+          if (Test-Path $instDir) { throw "Install dir still exists after uninstall: $instDir" }
+          if (Test-Path $shortcutPath) { throw "Shortcut still exists after uninstall: $shortcutPath" }
+
+          $userPathAfter = (Get-ItemProperty -Path "HKCU:\Environment" -Name "Path" -ErrorAction SilentlyContinue).Path
+          $pathPartsAfter = ($userPathAfter -split ";") | ForEach-Object { $_.Trim().TrimEnd('\').ToLower() }
+          if ($pathPartsAfter -contains $binDir.TrimEnd('\').ToLower()) {
+            throw "HKCU:\Environment\Path still contains $binDir after uninstall"
+          }
+          Write-Host "install.py install / shortcut / PATH / update / uninstall checks passed!"
+
+      - name: Verify Windows Core Fonts & winget package IDs
+        shell: pwsh
+        run: |
+          @'
+          import check_deps
+          ok, detail = check_deps.check_windows_core_fonts()
+          print("Windows Core Fonts:", ok, detail)
+          assert ok, detail
+          '@ | python -
+
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            foreach ($id in @("TheDocumentFoundation.LibreOffice", "UB-Mannheim.TesseractOCR", "ArtifexSoftware.GhostScript")) {
+              Write-Host "Checking winget ID: $id"
+              winget show --id $id -e --accept-source-agreements
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "winget lookup returned exit code $LASTEXITCODE for $id (may be unavailable on this runner)"
+              }
+            }
+          } else {
+            Write-Warning "winget not available on this runner; skipping catalog check."
+          }
+
+  e2e-conversions:
+    name: End-to-End Windows Conversions & Web UI
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install LibreOffice via Chocolatey
+        shell: pwsh
+        run: choco install libreoffice-fresh -y --no-progress
+
+      - name: Install Tesseract OCR via Chocolatey
+        shell: pwsh
+        run: choco install tesseract -y --no-progress
+
+      - name: Install Ghostscript via Chocolatey
+        shell: pwsh
+        run: choco install ghostscript -y --no-progress
+
+      - name: Create .venv and install required Python packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m venv .venv
+          $venvPy = ".\.venv\Scripts\python.exe"
+          & $venvPy -m pip install --upgrade pip
+
+          $pkgs = & $venvPy -c "import check_deps; print(' '.join(d.pip_pkg for d in check_deps.build_dependencies() if d.pip_pkg))"
+          if ($LASTEXITCODE -ne 0 -or -not $pkgs) { throw "Failed to read pip packages from check_deps.py" }
+          Write-Host "Installing packages: $pkgs"
+          & $venvPy -m pip install ($pkgs -split '\s+')
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+
+      - name: Verify auto-discovery & dependency fulfillment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import fast_checkDeps
+          import win_env
+
+          tools = win_env.inject_external_tools_to_path()
+          print("Discovered tools:", tools)
+          state = fast_checkDeps.run_fast_check(update_state=True)
+          print("Summary:", state["summary"])
+          print("Missing:", state["missing"])
+          assert state["package_fulfilled"] is True, state["dependencies"]
+          assert state["first_setup_fulfilled"] is True, state
+          assert state["missing"] == [], state["missing"]
+          '@ | .\.venv\Scripts\python.exe -
+
+      - name: Run synthetic end-to-end conversion matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import img2pdf
+          import openpyxl
+          from docx import Document
+          from PIL import Image, ImageDraw, ImageFont
+          from pptx import Presentation
+
+          py = str(Path(".venv/Scripts/python.exe").resolve())
+          core = str(Path("core.py").resolve())
+
+          with tempfile.TemporaryDirectory(prefix="locenvor_ci_", ignore_cleanup_errors=True) as td:
+              work = Path(td)
+              out = work / "out"
+              out.mkdir()
+
+              # Build sample.docx
+              docx_path = work / "sample.docx"
+              doc = Document()
+              doc.add_heading("Locenvor Windows CI Report", level=1)
+              doc.add_paragraph("Offline conversion smoke test running natively on Windows.")
+              tbl = doc.add_table(rows=2, cols=2)
+              tbl.cell(0, 0).text = "Metric"
+              tbl.cell(0, 1).text = "Value"
+              tbl.cell(1, 0).text = "Status"
+              tbl.cell(1, 1).text = "OK"
+              doc.save(docx_path)
+
+              # Build sample.xlsx
+              xlsx_path = work / "sample.xlsx"
+              wb = openpyxl.Workbook()
+              ws = wb.active
+              ws.title = "Summary"
+              ws.append(["Item", "Count"])
+              ws.append(["PDF", 10])
+              ws.append(["DOCX", 20])
+              wb.save(xlsx_path)
+
+              # Build sample.pptx
+              pptx_path = work / "sample.pptx"
+              prs = Presentation()
+              slide = prs.slides.add_slide(prs.slide_layouts[1])
+              slide.shapes.title.text = "Locenvor Slides"
+              slide.placeholders[1].text = "Offline Windows test deck"
+              prs.save(pptx_path)
+
+              # Build sample.png (legible dark text on white background for OCR)
+              img_path = work / "sample.png"
+              img = Image.new("RGB", (1000, 300), (255, 255, 255))
+              draw = ImageDraw.Draw(img)
+              try:
+                  font = ImageFont.truetype(r"C:\Windows\Fonts\arial.ttf", 48)
+              except OSError:
+                  font = ImageFont.load_default()
+              draw.text((40, 110), "LOCENVOR WINDOWS OCR TEST 12345", fill=(0, 0, 0), font=font)
+              img.save(img_path)
+
+              # Build scanned.pdf (image-only PDF for ocrmypdf + Ghostscript + Tesseract)
+              scanned_pdf = work / "scanned.pdf"
+              scanned_pdf.write_bytes(img2pdf.convert(str(img_path)))
+
+              def run_conv(src: Path, target: str, dest: Path, extra=None):
+                  cmd = [py, core, "-i", str(src), "-t", target, "-o", str(dest), "--overwrite", "-q"]
+                  if extra:
+                      cmd.extend(extra)
+                  print("RUN:", " ".join(cmd))
+                  proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                  if proc.returncode != 0:
+                      print("STDOUT:", proc.stdout)
+                      print("STDERR:", proc.stderr)
+                      raise AssertionError(f"Conversion failed ({src.name} -> {target}): exit {proc.returncode}")
+                  assert dest.is_file() and dest.stat().st_size > 0, f"Empty or missing output: {dest}"
+                  print(f"  OK -> {dest.name} ({dest.stat().st_size} bytes)")
+
+              pdf_path = out / "sample.pdf"
+              run_conv(docx_path, "pdf", pdf_path)
+              assert pdf_path.read_bytes().startswith(b"%PDF-")
+
+              run_conv(pdf_path, "docx", out / "from_pdf_classic.docx", ["--pdf-mode", "classic"])
+              run_conv(pdf_path, "docx", out / "from_pdf_ml.docx", ["--pdf-mode", "ml"])
+              run_conv(docx_path, "xlsx", out / "from_docx.xlsx")
+              run_conv(xlsx_path, "pptx", out / "from_xlsx.pptx")
+              run_conv(pptx_path, "docx", out / "from_pptx.docx")
+              run_conv(img_path, "docx", out / "from_img_ocr.docx", ["--image-docx-mode", "ocr"])
+              run_conv(pdf_path, "png", out / "from_pdf.png")
+              run_conv(scanned_pdf, "docx", out / "from_scanned.docx", ["--pdf-mode", "classic"])
+
+              print("All 9 real Windows conversions passed!")
+          '@ | .\.venv\Scripts\python.exe -
+
+      - name: Test Local Web UI server & /api/convert
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          @'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+          import time
+          import urllib.request
+          import uuid
+          from pathlib import Path
+
+          from docx import Document
+
+          sys.path.insert(0, str(Path(".").resolve()))
+          sys.path.insert(0, str(Path("convertion-interface/local-website").resolve()))
+
+          import win_env
+          win_env.open_url = lambda _url: None  # Avoid launching a browser on CI runner
+
+          import app as web_app
+
+          srv_thread = threading.Thread(target=web_app.main, daemon=True)
+          srv_thread.start()
+
+          base = "http://127.0.0.1:3000"
+          deadline = time.monotonic() + 10.0
+          healthy = False
+          while time.monotonic() < deadline:
+              try:
+                  with urllib.request.urlopen(f"{base}/api/health", timeout=0.5) as resp:
+                      if resp.status == 200:
+                          healthy = True
+                          break
+              except Exception:
+                  time.sleep(0.15)
+          assert healthy, "Web server did not become healthy in time"
+
+          try:
+              with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
+                  assert resp.status == 200
+
+              with urllib.request.urlopen(f"{base}/api/formats", timeout=5) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+                  assert len(data["source_groups"]) == 5
+                  assert len(data["target_formats"]) == 9
+
+              req_set = urllib.request.Request(
+                  f"{base}/api/settings",
+                  data=json.dumps({"theme": "dark"}).encode("utf-8"),
+                  headers={"Content-Type": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req_set, timeout=5) as resp:
+                  res_set = json.loads(resp.read().decode("utf-8"))
+                  assert res_set["ok"] is True and res_set["settings"]["theme"] == "dark"
+
+              # Multipart upload sample.docx -> pdf
+              with tempfile.TemporaryDirectory(prefix="locenvor_web_ci_", ignore_cleanup_errors=True) as td:
+                  docx_file = Path(td) / "web_sample.docx"
+                  doc = Document()
+                  doc.add_paragraph("Hello from Locenvor Windows Web UI CI test.")
+                  doc.save(docx_file)
+
+                  boundary = f"----LocenvorBoundary{uuid.uuid4().hex}"
+                  crlf = b"\r\n"
+                  parts = [
+                      f"--{boundary}".encode(),
+                      b'Content-Disposition: form-data; name="target_ext"',
+                      b"",
+                      b".pdf",
+                      f"--{boundary}".encode(),
+                      b'Content-Disposition: form-data; name="file"; filename="web_sample.docx"',
+                      b"Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      b"",
+                      docx_file.read_bytes(),
+                      f"--{boundary}--".encode(),
+                      b"",
+                  ]
+                  body = crlf.join(parts)
+
+                  req_conv = urllib.request.Request(
+                      f"{base}/api/convert",
+                      data=body,
+                      headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                      method="POST",
+                  )
+                  with urllib.request.urlopen(req_conv, timeout=120) as resp:
+                      res_conv = json.loads(resp.read().decode("utf-8"))
+                      assert res_conv["ok"] is True, res_conv
+                      dl_url = res_conv["files"][0]["download_url"]
+
+                  with urllib.request.urlopen(f"{base}{dl_url}", timeout=30) as resp:
+                      pdf_bytes = resp.read()
+                      assert pdf_bytes.startswith(b"%PDF-"), "Downloaded output is not a valid PDF"
+                      print(f"Web UI /api/convert -> PDF passed ({len(pdf_bytes)} bytes)!")
+          finally:
+              req_shut = urllib.request.Request(f"{base}/api/shutdown", method="POST")
+              try:
+                  with urllib.request.urlopen(req_shut, timeout=2):
+                      pass
+              except Exception:
+                  pass
+              srv_thread.join(timeout=5)
+          print("Web UI smoke tests passed!")
+          '@ | .\.venv\Scripts\python.exe -
