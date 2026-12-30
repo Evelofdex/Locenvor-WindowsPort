@@ -1,8 +1,8 @@
 ![Locenvor — Offline, Local, Private Document Converter](assets/readme/locenvor-banner.png)
 
-A 100% offline, local **Windows** document converter with a browser UI, a Start Menu / Windows Search shortcut, and a terminal CLI — your choice to operate Locenvor your way.
+Loncenvor's official windows port, A 100% offline, local **Windows** document converter
 
-And the most important thing about it: it is free and private, meaning no files ever leave your machine or get read by anyone else.
+And the most important thing, it is free and private, meaning no files ever leave your machine or get read by anyone else.
 
 ## Supported Formats
 
@@ -20,7 +20,7 @@ For `PDF -> DOCX`, Locenvor supports both **Classic** (`pdf2docx`) and **ML Hybr
 
 Classic uses the `pdf2docx` library with Locenvor's calibrated patches to convert `.pdf` to `.docx`.
 
-The *ML Hybrid* engine uses a lightweight offline ML (Machine Learning) layout model alongside PyMuPDF for higher-accuracy conversion of complex, multi-column, or academic PDFs — while remaining 100% offline and local.
+The *ML Hybrid* engine uses a lightweight offline ML (Machine Learning) layout model alongside PyMuPDF for higher-accuracy conversion of complex, multi-column, or academic PDFs
 
 ## Requirements (Windows 10 / 11)
 
@@ -29,27 +29,26 @@ The *ML Hybrid* engine uses a lightweight offline ML (Machine Learning) layout m
 
 Windows already includes the core fonts (`Arial`, `Times New Roman`, `Calibri`, `Cambria`, `Segoe UI`), so no extra font packages are needed.
 
-## Install
+## How to Install
 
-Clone or download this repository, then either double-click **`setup.bat`** or run:
+1. Clone or download this repository and then go inside the folder you just cloned/donwloaded(which is `Locenvor-WindowsPort`) 
+2. Then double click `setup.bat`
+3. After that you go into Window's search bar or where ever, and search for "Locenvor", it should appear and you simply click it
+4. After that, your default browser would pops out and opens a `http://localhost:3000` which is where you would use Locenvor
+5. Enjoy using Locenvor!
 
-```powershell
-git clone https://github.com/Evelofdex/Locenvor-WindowsPort.git
-cd Locenvor-WindowsPort
-python install.py
-```
 
-## What It Does
+## Details on What It Does, Advance user
 
-`install.py` copies the application files into per-user Windows locations (no administrator required for copying):
+`setup.bat` basically run `install.py` for you which it copies the application files into per-user Windows locations (no administrator required for copying):
 
 - **App files:** `%LOCALAPPDATA%\Locenvor\`
 - **CLI launcher:** `%LOCALAPPDATA%\Locenvor\bin\locenvor.cmd` (added to your user `PATH`)
 - **Start Menu / Windows Search shortcut:** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Locenvor.lnk`
 
-After installing, you can:
-1. **Launch from Windows Search:** Press **`Win`**, type **`Locenvor`**, and press **Enter** — Locenvor starts silently in the background (no console window) and opens your default browser at `http://localhost:3000`.
-2. **Launch from any new terminal:**
+### After installing, you can:
+- **Launch from Windows Search:** Press **`Win`**, type **`Locenvor`**, and press **Enter** or just open it — Locenvor starts silently in the background and opens your default browser at `http://localhost:3000`. Which is where Locenvor should starts
+- **Or launch within a terminal like a linux user(no youre not):**
    ```powershell
    locenvor
    ```
@@ -70,12 +69,13 @@ If you run into an issue, feel free to reach out via Discord (linked on my GitHu
 
 ## Updating
 
-Pull the latest changes (or re-clone) and run `python install.py` (or double-click `setup.bat`):
-
+- Pull the latest changes with(note: run this while your terminal is within `Locenvor-WindwosPort` folder):
 ```powershell
 git pull
-python install.py
 ```
+
+
+(or re-clone) and double click `setup.bat`:
 
 `install.py` replaces the app files, launcher, and Start Menu shortcut while **preserving** your existing `.venv\`, `config\`, and `logs\` so you don't need to reinstall dependencies or lose settings.
 
@@ -137,7 +137,22 @@ Yes! Locenvor includes a ready-to-use Agent Skill at [`skills/locenvor/SKILL.md`
 
 Copy the `skills\locenvor\` folder into your agent's skills directory (for example `%USERPROFILE%\.agents\skills\locenvor\`, `%USERPROFILE%\.gemini\config\skills\locenvor\`, or project-local `.agents\skills\locenvor\`) so your AI agent can run Locenvor's offline one-liner CLI directly.
 
+...Or just copy paste this prompt into your agent:
+```text
+I have installed Locenvor so refer to https://github.com/Evelofdex/Locenvor-WindowsPort.git and copy the skills/locenvor/ folder into your global skills directory so you can use Locenvor's offline CLI whenever I ask you to convert documents or images
+```
+
+### **Note:**
+Locenvor's future update MIGHT have improvements, bug fixes, script changes, or even a new feature so, everytime you update Locenvor, tell your agent to check/update their SKILL about Locenvor
+
+or just simply copy this prompt and paste it to them:
+```text
+I have updated Locenvor and I want you to see if theres any changes about the Locenvor's SKILL AI agent, so refer to https://github.com/Evelofdex/Locenvor-WindowsPort.git and then compare your current Locenvor SKILL with the newest one, if theres nothing new, tell me its all good nothing changed, but if something did change, then update your own Locenvor's SKILL with the newest one
+```
+
 ## Uninstall
+
+Not feeling like to use Locenvor anymore? Then simply run inside your terminal to uninstall
 
 ```powershell
 locenvor --uninstall
