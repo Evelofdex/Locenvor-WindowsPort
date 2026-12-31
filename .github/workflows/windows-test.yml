@@ -123,6 +123,24 @@ jobs:
           }
           Write-Host "install.py install / shortcut / PATH / update / uninstall checks passed!"
 
+      - name: Test setup.bat & uninstall.bat launchers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $batInst = Join-Path $env:TEMP "locenvor_bat_test"
+          $batBin = Join-Path $batInst "bin"
+          if (Test-Path $batInst) { Remove-Item -Recurse -Force $batInst }
+
+          cmd /c setup.bat -y --install-dir "$batInst" --bin-dir "$batBin" --no-shortcut
+          if ($LASTEXITCODE -ne 0) { throw "setup.bat failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $batInst "core.py"))) { throw "setup.bat did not install core.py" }
+          if (-not (Test-Path (Join-Path $batBin "locenvor.cmd"))) { throw "setup.bat did not create locenvor.cmd" }
+
+          cmd /c uninstall.bat -y --install-dir "$batInst" --bin-dir "$batBin" --no-shortcut
+          if ($LASTEXITCODE -ne 0) { throw "uninstall.bat failed with exit code $LASTEXITCODE" }
+          if (Test-Path $batInst) { throw "uninstall.bat did not remove $batInst" }
+          Write-Host "setup.bat & uninstall.bat tests passed!"
+
       - name: Verify Windows Core Fonts, winget IDs & Ghostscript release URL
         shell: pwsh
         run: |

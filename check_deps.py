@@ -761,6 +761,72 @@ def resolve_latest_ghostscript_installer_url(timeout: float = 15.0) -> tuple[str
     )
 
 
+def _ps_single_quote(value: str) -> str:
+    """Safely wrap a string in PowerShell single quotes."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _run_elevated_installer(installer_path: Path) -> int:
+    """Launch a Windows installer with UAC elevation ('runas') and wait for completion."""
+    resolved = installer_path.resolve()
+    if os.name == "nt":
+        ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+        if ps_exe:
+            quoted = _ps_single_quote(str(resolved))
+            ps_script = (
+                "$ErrorActionPreference = 'Stop'; "
+                f"$p = Start-Process -FilePath {quoted} -Verb RunAs -Wait -PassThru; "
+                "exit $p.ExitCode"
+            )
+            proc = subprocess.run(
+                [
+                    ps_exe,
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    ps_script,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                **win_env.no_window_kwargs(),
+            )
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout).strip()
+                if err:
+                    print(
+                        bold(red(f"Ghostscript installer failed or was cancelled: {err}")),
+                        file=sys.stderr,
+                    )
+            return proc.returncode
+
+        startfile = getattr(os, "startfile", None)
+        if callable(startfile):
+            try:
+                startfile(str(resolved), "runas")
+            except OSError as exc:
+                print(
+                    bold(red(f"Ghostscript installer failed or was cancelled: {exc}")),
+                    file=sys.stderr,
+                )
+                return 1
+            if sys.stdin is not None and sys.stdin.isatty():
+                try:
+                    input("Press Enter after completing the Ghostscript installer...")
+                except (EOFError, KeyboardInterrupt):
+                    pass
+            return 0
+        print(
+            bold(red("Could not launch elevated installer (neither powershell.exe nor ShellExecute available).")),
+            file=sys.stderr,
+        )
+        return 1
+
+    return subprocess.run([str(resolved)], check=False).returncode
+
+
 def install_ghostscript_from_github() -> int:
     """Download and launch the official Artifex 64-bit Ghostscript setup wizard."""
     print(bold(cyan("Resolving latest official Ghostscript 64-bit installer...")))
@@ -771,8 +837,22 @@ def install_ghostscript_from_github() -> int:
         print(dim(f"Please install Ghostscript 64-bit manually from: {GHOSTSCRIPT_RELEASES_PAGE}"), file=sys.stderr)
         return 1
 
-    with tempfile.TemporaryDirectory(prefix="locenvor_gs_", ignore_cleanup_errors=True) as td:
-        installer_path = Path(td) / filename
+    # Prefer PROJECT_ROOT over %TEMP% so Microsoft Store Python's MSIX %TEMP%
+    # virtualization does not hide the downloaded .exe from an elevated process.
+    temp_base: str | None = None
+    try:
+        probe_dir = tempfile.TemporaryDirectory(
+            prefix="locenvor_gs_", dir=str(PROJECT_ROOT), ignore_cleanup_errors=True
+        )
+        temp_base = str(PROJECT_ROOT)
+        probe_dir.cleanup()
+    except OSError:
+        temp_base = None
+
+    with tempfile.TemporaryDirectory(
+        prefix="locenvor_gs_", dir=temp_base, ignore_cleanup_errors=True
+    ) as td:
+        installer_path = (Path(td) / filename).resolve()
         print(f"Downloading {filename}...")
         req = urllib.request.Request(
             download_url,
@@ -788,9 +868,11 @@ def install_ghostscript_from_github() -> int:
             return 1
 
         print(bold("\nOpening the official Artifex Ghostscript 64-bit setup wizard..."))
-        print(dim("  Please click Next -> I Agree -> Install -> Finish in the installer window."))
-        proc = subprocess.run([str(installer_path)], check=False)
-        return proc.returncode
+        print(dim("  Please approve the Windows Administrator (UAC) prompt, then click Next -> I Agree -> Install -> Finish."))
+        rc = _run_elevated_installer(installer_path)
+        if rc != 0:
+            print(dim(f"Please download and install Ghostscript 64-bit manually from: {GHOSTSCRIPT_RELEASES_PAGE}"), file=sys.stderr)
+        return rc
 
 
 def build_install_commands(

@@ -152,7 +152,9 @@ I have updated Locenvor and I want you to see if theres any changes about the Lo
 
 ## Uninstall
 
-Not feeling like to use Locenvor anymore? Then simply run inside your terminal to uninstall
+Not feeling like using Locenvor anymore? Just double-click **`uninstall.bat`** inside the `Locenvor-WindowsPort` folder.
+
+Or, if you prefer the terminal:
 
 ```powershell
 locenvor --uninstall
@@ -163,7 +165,6 @@ Or from the cloned/extracted repo folder:
 ```powershell
 python install.py --uninstall
 ```
-*(or `setup.bat --uninstall`)*
 
 This stops any running local server, removes the Start Menu shortcut, removes the `bin` folder from your user `PATH`, and deletes `%LOCALAPPDATA%\Locenvor\`.
 
