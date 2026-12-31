@@ -827,6 +827,48 @@ def _run_elevated_installer(installer_path: Path) -> int:
     return subprocess.run([str(resolved)], check=False).returncode
 
 
+def _download_with_progress(resp: Any, dest_path: Path, chunk_size: int = 65536) -> None:
+    """Stream an HTTP response to disk with an inline MB progress bar on TTY."""
+    raw_len = resp.headers.get("Content-Length") if hasattr(resp, "headers") else None
+    try:
+        total = int(raw_len) if raw_len else 0
+    except (TypeError, ValueError):
+        total = 0
+
+    is_tty = sys.stdout is not None and sys.stdout.isatty()
+    downloaded = 0
+    last_render = 0.0
+    bar_width = 20
+
+    with dest_path.open("wb") as fh:
+        while True:
+            chunk = resp.read(chunk_size)
+            if not chunk:
+                break
+            fh.write(chunk)
+            downloaded += len(chunk)
+            if not is_tty:
+                continue
+            now = time.monotonic()
+            if (now - last_render) < 0.1 and (total <= 0 or downloaded < total):
+                continue
+            last_render = now
+            dl_mb = downloaded / (1024 * 1024)
+            if total > 0:
+                pct = min(100.0, (downloaded * 100.0) / total)
+                filled = min(bar_width, int(bar_width * downloaded / total))
+                bar = "#" * filled + "-" * (bar_width - filled)
+                tot_mb = total / (1024 * 1024)
+                sys.stdout.write(f"\r  [{bar}] {dl_mb:5.1f} / {tot_mb:5.1f} MB ({pct:3.0f}%)")
+            else:
+                sys.stdout.write(f"\r  Downloaded {dl_mb:5.1f} MB...")
+            sys.stdout.flush()
+
+    if is_tty:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+
+
 def install_ghostscript_from_github() -> int:
     """Download and launch the official Artifex 64-bit Ghostscript setup wizard."""
     print(bold(cyan("Resolving latest official Ghostscript 64-bit installer...")))
@@ -860,8 +902,7 @@ def install_ghostscript_from_github() -> int:
         )
         try:
             with urllib.request.urlopen(req, timeout=60.0) as resp:
-                with installer_path.open("wb") as fh:
-                    shutil.copyfileobj(resp, fh)
+                _download_with_progress(resp, installer_path)
         except (OSError, urllib.error.URLError) as exc:
             print(bold(red(f"Error downloading Ghostscript installer: {exc}")), file=sys.stderr)
             print(dim(f"Please download and install it manually from: {GHOSTSCRIPT_RELEASES_PAGE}"), file=sys.stderr)
@@ -952,8 +993,81 @@ def build_install_commands(
     return sys_pkgs, py_pkgs, commands
 
 
-# Winget returns 0x8A15002B when a package is already installed with no upgrade available.
-_WINGET_ALREADY_INSTALLED_CODES = {-1978335189, 2316632107}
+# Benign Windows / MSI / winget exit codes (signed & unsigned 32-bit representations):
+# - 3010: ERROR_SUCCESS_REBOOT_REQUIRED (common after LibreOffice / VCRedist install)
+# - 1641: ERROR_SUCCESS_REBOOT_INITIATED
+# - 0x8A15002B (-1978335189 / 2316632107): winget already installed / no applicable upgrade
+# - 0x8A150061 (-1978335135 / 2316632161): winget package already installed
+# - 0x8A15002C (-1978335188 / 2316632108): winget reboot required
+# - 0x8A150055 (-1978335147 / 2316632149): winget reboot required for install
+_BENIGN_WINDOWS_INSTALL_CODES = {
+    3010,
+    1641,
+    -1978335189,
+    2316632107,
+    -1978335135,
+    2316632161,
+    -1978335188,
+    2316632108,
+    -1978335147,
+    2316632149,
+}
+
+_REBOOT_RECOMMENDED_CODES = {
+    3010,
+    1641,
+    -1978335188,
+    2316632108,
+    -1978335147,
+    2316632149,
+}
+
+
+def _is_winget_cmd(cmd: list[str]) -> bool:
+    return bool(cmd) and Path(cmd[0]).stem.lower() == "winget"
+
+
+def _is_system_installer_cmd(cmd: list[str]) -> bool:
+    if not cmd:
+        return False
+    stem = Path(cmd[0]).stem.lower()
+    if stem in {"winget", "choco", "scoop"}:
+        return True
+    return "--install-ghostscript" in cmd
+
+
+def _is_venv_create_cmd(cmd: list[str]) -> bool:
+    if len(cmd) >= 3 and cmd[1:3] == ["-m", "venv"]:
+        return True
+    if len(cmd) >= 2 and Path(cmd[0]).stem.lower() == "uv" and cmd[1] == "venv":
+        return True
+    return False
+
+
+def _is_venv_pip_cmd(cmd: list[str]) -> bool:
+    if len(cmd) >= 3 and cmd[1:3] == ["-m", "pip"]:
+        return True
+    if len(cmd) >= 3 and Path(cmd[0]).stem.lower() == "uv" and cmd[1:3] == ["pip", "install"]:
+        return True
+    return False
+
+
+def _command_target_installed(cmd: list[str]) -> bool:
+    """Return True if the external program targeted by cmd is already present on disk."""
+    win_env.inject_external_tools_to_path()
+    if "TheDocumentFoundation.LibreOffice" in cmd:
+        return bool(win_env.find_libreoffice())
+    if "UB-Mannheim.TesseractOCR" in cmd:
+        return bool(win_env.find_tesseract())
+    if "--install-ghostscript" in cmd:
+        return bool(win_env.find_ghostscript())
+    return False
+
+
+def _describe_benign_code(code: int) -> str:
+    if code in _REBOOT_RECOMMENDED_CODES:
+        return f"exit code {code}: installed successfully, reboot recommended later"
+    return f"exit code {code}: package already installed"
 
 
 def _print_manual_windows_downloads() -> None:
@@ -1004,24 +1118,50 @@ def execute_install_prompt(
         return 1, current_state
 
     print()
-    for cmd in commands:
+    had_failures = False
+    venv_failed = False
+    for idx, cmd in enumerate(commands):
+        if venv_failed and _is_venv_pip_cmd(cmd):
+            print(yellow("  Skipping .venv pip install because .venv creation failed."))
+            continue
+
         print(bold(cyan(f">>> Running: {' '.join(cmd)}")))
         proc = subprocess.run(cmd, check=False)
-        is_winget_cmd = Path(cmd[0]).stem.lower() == "winget"
-        if is_winget_cmd and proc.returncode in _WINGET_ALREADY_INSTALLED_CODES:
-            print(dim("  (winget reported package already installed — continuing)"))
-            continue
-        if proc.returncode != 0:
-            print(bold(red(f"\nCommand failed with exit code {proc.returncode}.")))
-            # Re-check and update state for any packages that DID install before failing
-            print(bold("\nRe-checking installed dependencies to update state file...\n"))
-            win_env.inject_external_tools_to_path()
-            reset_check_caches()
-            post_results = run_checks(deps, delay=0.0)
-            post_installed, post_missing = diff_installed_changes(current_state, post_results)
-            log_dependency_changes("check_deps.py", post_installed, post_missing)
-            post_state = save_state(post_results, pkg_mgr, prev_state=current_state)
-            return proc.returncode, post_state
+        rc = proc.returncode
+        is_sys = _is_system_installer_cmd(cmd)
+        is_winget = _is_winget_cmd(cmd)
+        succeeded = rc == 0
+
+        if not succeeded and is_sys:
+            if rc in _BENIGN_WINDOWS_INSTALL_CODES:
+                print(dim(f"  ({_describe_benign_code(rc)} — continuing)"))
+                succeeded = True
+            elif _command_target_installed(cmd):
+                print(dim(f"  (exit code {rc}, but tool verified installed on disk — continuing)"))
+                succeeded = True
+
+        if not succeeded and is_winget:
+            print(yellow(f"  winget returned exit code {rc}. Waiting 3s for installer lock/network to clear and retrying once..."))
+            time.sleep(3.0)
+            proc = subprocess.run(cmd, check=False)
+            rc = proc.returncode
+            if rc == 0:
+                succeeded = True
+            elif rc in _BENIGN_WINDOWS_INSTALL_CODES:
+                print(dim(f"  ({_describe_benign_code(rc)} — continuing)"))
+                succeeded = True
+            elif _command_target_installed(cmd):
+                print(dim(f"  (exit code {rc}, but tool verified installed on disk — continuing)"))
+                succeeded = True
+
+        if not succeeded:
+            had_failures = True
+            if _is_venv_create_cmd(cmd):
+                venv_failed = True
+            print(bold(red(f"  WARNING: Command failed with exit code {rc}. Continuing with remaining packages...")))
+
+        if is_sys and (idx + 1) < len(commands) and _is_system_installer_cmd(commands[idx + 1]):
+            time.sleep(2.0)
 
     print(bold("\nRe-checking dependencies after installation...\n"))
     win_env.inject_external_tools_to_path()
@@ -1035,8 +1175,11 @@ def execute_install_prompt(
         return 0, post_state
 
     still_missing = [r.dep.name for r in post_results if not r.available]
+    print(bold(yellow("\nStill missing after setup:")))
     for name in still_missing:
         print(f"  - {name}")
+    if had_failures:
+        print(dim("\nTip: Re-run Locenvor once any pending Windows restart or installer finishes."))
     return 1, post_state
 
 

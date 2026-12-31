@@ -45,7 +45,9 @@ Windows already includes the core fonts (`Arial`, `Times New Roman`, `Calibri`, 
 
 - **App files:** `%LOCALAPPDATA%\Locenvor\`
 - **CLI launcher:** `%LOCALAPPDATA%\Locenvor\bin\locenvor.cmd` (added to your user `PATH`)
-- **Start Menu / Windows Search shortcut:** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Locenvor.lnk`
+- **Start Menu / Windows Search shortcuts:** `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Locenvor\`
+  - **Locenvor** (`locenvor.ico`)
+  - **Uninstall Locenvor** (`uninstall.ico`)
 
 ### After installing, you can:
 - **Launch from Windows Search:** Press **`Win`**, type **`Locenvor`**, and press **Enter** or just open it — Locenvor starts silently in the background and opens your default browser at `http://localhost:3000`. Which is where Locenvor should starts
@@ -70,14 +72,11 @@ If you run into an issue, feel free to reach out via Discord (linked on my GitHu
 
 ## Updating
 
-- Pull the latest changes with (note: run this while your terminal is within the `Locenvor-WindowsPort` folder):
-```powershell
-git pull
-```
+Just double-click **`update.bat`** inside your `Locenvor-WindowsPort` folder:
+- If you cloned with Git, `update.bat` pulls the latest changes (`git pull --ff-only`) and updates your installed files automatically.
+- If you downloaded a ZIP from GitHub, extract the new ZIP and double-click `update.bat` (or `setup.bat`) inside the extracted folder.
 
-Then double-click `setup.bat` (or simply download the latest ZIP from GitHub, extract it, and double-click `setup.bat` — no git needed!).
-
-`install.py` replaces the app files, launcher, and Start Menu shortcut while **preserving** your existing `.venv\`, `config\`, and `logs\` so you don't need to reinstall dependencies or lose settings.
+Either way, `install.py` stops any running Locenvor server and replaces the app files, launcher, and Start Menu shortcut while **preserving** your existing `.venv\`, `config\`, and `logs\` so you don't need to reinstall dependencies or lose settings.
 
 ### "I want to try it before installing"
 
@@ -152,7 +151,9 @@ I have updated Locenvor and I want you to see if theres any changes about the Lo
 
 ## Uninstall
 
-Not feeling like using Locenvor anymore? Just double-click **`uninstall.bat`** inside the `Locenvor-WindowsPort` folder.
+Not feeling like using Locenvor anymore? You can uninstall in either way:
+- Press **`Win`**, search for **`Uninstall Locenvor`**, and click it (works even if you deleted the downloaded folder!), **or**
+- Double-click **`uninstall.bat`** inside the `Locenvor-WindowsPort` folder.
 
 Or, if you prefer the terminal:
 

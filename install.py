@@ -14,10 +14,14 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import win_env
@@ -37,7 +41,8 @@ COPY_FILES = (
     "LICENSE",
 )
 COPY_DIRS = ("convertion-interface",)
-ICON_REL_PATH = Path("assets") / "locenvor.ico"
+APP_ICON_REL_PATH = Path("assets") / "locenvor.ico"
+UNINSTALL_ICON_REL_PATH = Path("assets") / "uninstall.ico"
 IGNORE_PATTERNS = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".DS_Store", "Thumbs.db")
 
 
@@ -216,11 +221,12 @@ def _copy_app_files(install_dir: Path) -> bool:
             shutil.rmtree(dest)
         shutil.copytree(src, dest, ignore=IGNORE_PATTERNS)
 
-    icon_src = SOURCE_DIR / ICON_REL_PATH
-    if icon_src.is_file():
-        icon_dest = install_dir / ICON_REL_PATH
-        icon_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(icon_src, icon_dest)
+    for icon_rel in (APP_ICON_REL_PATH, UNINSTALL_ICON_REL_PATH):
+        icon_src = SOURCE_DIR / icon_rel
+        if icon_src.is_file():
+            icon_dest = install_dir / icon_rel
+            icon_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(icon_src, icon_dest)
 
     # Preserve existing .venv/, config/, and logs/; ensure empty dirs exist.
     (install_dir / "config").mkdir(parents=True, exist_ok=True)
@@ -285,29 +291,22 @@ def _build_shortcut_powershell_script(
     return "; ".join(lines)
 
 
-def _write_start_menu_shortcut(start_menu_dir: Path, install_dir: Path) -> Path | None:
-    """Create Start Menu / Windows Search shortcut Locenvor.lnk via PowerShell WScript.Shell."""
-    if os.name != "nt":
-        return None
-    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
-    if not ps_exe:
-        print("Warning: powershell.exe not found; skipped creating Start Menu shortcut.", file=sys.stderr)
-        return None
-
-    start_menu_dir.mkdir(parents=True, exist_ok=True)
-    shortcut_path = start_menu_dir / f"{DISPLAY_NAME}.lnk"
-    core_path = install_dir / "core.py"
-    icon_path = install_dir / ICON_REL_PATH
-    target_pythonw = win_env.pythonw_for(sys.executable)
-    arguments = f'"{core_path}" --gui'
-
+def _write_single_shortcut(
+    ps_exe: str,
+    shortcut_path: Path,
+    target_path: str,
+    arguments: str,
+    working_dir: Path,
+    description: str,
+    icon_path: Path | None,
+) -> Path | None:
     ps_script = _build_shortcut_powershell_script(
         shortcut_path=shortcut_path,
-        target_path=target_pythonw,
+        target_path=target_path,
         arguments=arguments,
-        working_dir=install_dir,
-        description="Locenvor - Offline Local Document Converter",
-        icon_path=icon_path if icon_path.is_file() else None,
+        working_dir=working_dir,
+        description=description,
+        icon_path=icon_path if (icon_path is not None and icon_path.is_file()) else None,
     )
     proc = subprocess.run(
         [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
@@ -318,9 +317,72 @@ def _write_start_menu_shortcut(start_menu_dir: Path, install_dir: Path) -> Path 
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
-        print(f"Warning: Could not create Start Menu shortcut: {err or proc.returncode}", file=sys.stderr)
+        print(
+            f"Warning: Could not create Start Menu shortcut {shortcut_path.name}: {err or proc.returncode}",
+            file=sys.stderr,
+        )
         return None
     return shortcut_path
+
+
+def _write_start_menu_shortcuts(
+    start_menu_dir: Path,
+    install_dir: Path,
+    launcher_path: Path,
+) -> list[Path]:
+    """Create Start Menu / Windows Search shortcuts for Locenvor and Uninstall Locenvor."""
+    if os.name != "nt":
+        return []
+    ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+    if not ps_exe:
+        print("Warning: powershell.exe not found; skipped creating Start Menu shortcuts.", file=sys.stderr)
+        return []
+
+    # Remove legacy flat shortcut from older versions so updates never leave duplicates.
+    legacy_shortcut = start_menu_dir / f"{DISPLAY_NAME}.lnk"
+    if legacy_shortcut.is_file():
+        try:
+            legacy_shortcut.unlink()
+        except OSError:
+            pass
+
+    menu_folder = start_menu_dir / DISPLAY_NAME
+    menu_folder.mkdir(parents=True, exist_ok=True)
+
+    created: list[Path] = []
+    app_shortcut_path = menu_folder / f"{DISPLAY_NAME}.lnk"
+    core_path = install_dir / "core.py"
+    app_icon_path = install_dir / APP_ICON_REL_PATH
+    target_pythonw = win_env.pythonw_for(sys.executable)
+    app_sc = _write_single_shortcut(
+        ps_exe=ps_exe,
+        shortcut_path=app_shortcut_path,
+        target_path=target_pythonw,
+        arguments=f'"{core_path}" --gui',
+        working_dir=install_dir,
+        description="Locenvor - Offline Local Document Converter",
+        icon_path=app_icon_path,
+    )
+    if app_sc is not None:
+        created.append(app_sc)
+
+    uninstall_shortcut_path = menu_folder / f"Uninstall {DISPLAY_NAME}.lnk"
+    uninstall_icon_path = install_dir / UNINSTALL_ICON_REL_PATH
+    cmd_exe = shutil.which("cmd.exe") or os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe")
+    # WorkingDirectory must be outside install_dir so cmd.exe never locks it during self-uninstall.
+    un_sc = _write_single_shortcut(
+        ps_exe=ps_exe,
+        shortcut_path=uninstall_shortcut_path,
+        target_path=cmd_exe,
+        arguments=f'/c ""{launcher_path}" --uninstall --pause"',
+        working_dir=Path.home(),
+        description="Uninstall Locenvor",
+        icon_path=uninstall_icon_path,
+    )
+    if un_sc is not None:
+        created.append(un_sc)
+
+    return created
 
 
 def _is_running_from_inside(target_dir: Path) -> bool:
@@ -370,6 +432,34 @@ def _schedule_deferred_rmdir(install_dir: Path) -> None:
         pass
 
 
+def _is_web_server_running(timeout: float = 0.25) -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:3000/api/health", timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8"))
+            return isinstance(data, dict) and data.get("status") == "ok"
+    except (OSError, urllib.error.URLError, json.JSONDecodeError, ValueError):
+        return False
+
+
+def _stop_running_web_server() -> None:
+    """Best-effort shutdown of a running local web server before updating."""
+    if not _is_web_server_running(timeout=0.25):
+        return
+    try:
+        req = urllib.request.Request("http://127.0.0.1:3000/api/shutdown", method="POST")
+        with urllib.request.urlopen(req, timeout=0.4):
+            pass
+    except (OSError, urllib.error.URLError, ValueError):
+        pass
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:
+        if not _is_web_server_running(timeout=0.15):
+            break
+        time.sleep(0.1)
+
+
 def run_install(args: argparse.Namespace) -> int:
     install_dir = Path(args.install_dir).expanduser().resolve()
     bin_dir = Path(args.bin_dir).expanduser().resolve()
@@ -391,20 +481,28 @@ def run_install(args: argparse.Namespace) -> int:
         return 1
 
     create_shortcut = not args.no_shortcut
+    menu_folder = start_menu_dir / DISPLAY_NAME
     action = "Update" if install_dir.exists() else "Install"
     print(f"{action} {DISPLAY_NAME}:")
     print(f"  App dir:    {install_dir}")
     print(f"  Launcher:   {bin_dir / f'{APP_NAME}.cmd'}")
     if create_shortcut:
-        print(f"  Start Menu: {start_menu_dir / f'{DISPLAY_NAME}.lnk'}")
+        print(f"  Start Menu: {menu_folder}")
 
     if not args.yes and not _confirm(f"Proceed to {action.lower()}?", default_yes=True):
         print("Cancelled.")
         return 0
 
+    if install_dir.exists():
+        _stop_running_web_server()
+
     is_update = _copy_app_files(install_dir)
     launcher_path = _write_launcher(bin_dir, install_dir, start_menu_dir)
-    shortcut_path = _write_start_menu_shortcut(start_menu_dir, install_dir) if create_shortcut else None
+    shortcuts = (
+        _write_start_menu_shortcuts(start_menu_dir, install_dir, launcher_path)
+        if create_shortcut
+        else []
+    )
     path_updated, path_already_reg = _add_to_user_path(bin_dir)
 
     print(f"\n{'Updated' if is_update else 'Installed'} {DISPLAY_NAME} successfully.")
@@ -412,9 +510,11 @@ def run_install(args: argparse.Namespace) -> int:
         print("  Preserved existing .venv\\, config\\, and logs\\ (if present).")
     print(f"  App dir:    {install_dir}")
     print(f"  Launcher:   {launcher_path}")
-    if shortcut_path is not None:
-        print(f"  Start Menu: {shortcut_path}")
-        print("  You can now press Win, type 'Locenvor', and launch it from Windows Search.")
+    if shortcuts:
+        print(f"  Start Menu: {menu_folder}")
+        for sc_path in shortcuts:
+            print(f"    - {sc_path.name}")
+        print("  You can now press Win and search for 'Locenvor' or 'Uninstall Locenvor'.")
 
     if path_updated:
         print(f"\nAdded {bin_dir} to your user PATH.")
@@ -438,21 +538,35 @@ def run_install(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pause_if_requested(args: argparse.Namespace) -> None:
+    if not getattr(args, "pause", False) or args.yes:
+        return
+    if sys.stdin is None or not sys.stdin.isatty():
+        return
+    try:
+        input("\nPress Enter to close...")
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
 def run_uninstall(args: argparse.Namespace) -> int:
     install_dir = Path(args.install_dir).expanduser().resolve()
     bin_dir = Path(args.bin_dir).expanduser().resolve()
+    start_menu_dir = Path(args.start_menu_dir).expanduser().resolve()
     launcher_path = bin_dir / f"{APP_NAME}.cmd"
-    shortcut_path = Path(args.start_menu_dir).expanduser().resolve() / f"{DISPLAY_NAME}.lnk"
+    menu_folder = start_menu_dir / DISPLAY_NAME
+    legacy_shortcut = start_menu_dir / f"{DISPLAY_NAME}.lnk"
 
     if (install_dir / ".git").exists():
         print(
             f"Error: Refusing to uninstall a git repository ({install_dir}).",
             file=sys.stderr,
         )
+        _pause_if_requested(args)
         return 1
 
     existing: list[Path] = []
-    for path in (install_dir, launcher_path, shortcut_path):
+    for path in (install_dir, launcher_path, menu_folder, legacy_shortcut):
         if path.exists():
             if path != install_dir and install_dir in path.parents:
                 continue
@@ -461,6 +575,7 @@ def run_uninstall(args: argparse.Namespace) -> int:
     if not existing:
         _remove_from_user_path(bin_dir)
         print("Nothing to uninstall (no Locenvor installation found at those paths).")
+        _pause_if_requested(args)
         return 0
 
     print("The following items will be removed:")
@@ -469,24 +584,31 @@ def run_uninstall(args: argparse.Namespace) -> int:
 
     if not args.yes and not _confirm("Proceed with uninstall?", default_yes=False):
         print("Cancelled.")
+        _pause_if_requested(args)
         return 0
 
-    if shortcut_path.exists():
-        shortcut_path.unlink()
+    if menu_folder.exists():
+        shutil.rmtree(menu_folder)
+    if legacy_shortcut.exists():
+        legacy_shortcut.unlink()
     if launcher_path.exists() and install_dir not in launcher_path.parents:
         launcher_path.unlink()
 
     _remove_from_user_path(bin_dir)
 
+    if install_dir.exists() and os.name == "nt" and _is_running_from_inside(install_dir):
+        _best_effort_cleanup(install_dir)
+        print("\nLocenvor uninstalled cleanly.")
+        _pause_if_requested(args)
+        if install_dir.exists():
+            _schedule_deferred_rmdir(install_dir)
+        return 0
+
     if install_dir.exists():
-        if os.name == "nt" and _is_running_from_inside(install_dir):
-            _best_effort_cleanup(install_dir)
-            if install_dir.exists():
-                _schedule_deferred_rmdir(install_dir)
-        else:
-            shutil.rmtree(install_dir)
+        shutil.rmtree(install_dir)
 
     print("\nLocenvor uninstalled cleanly.")
+    _pause_if_requested(args)
     return 0
 
 
@@ -528,6 +650,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--uninstall",
         action="store_true",
         help="Remove the installed application, launcher, PATH entry, and shortcut.",
+    )
+    parser.add_argument(
+        "--pause",
+        action="store_true",
+        help="Pause for Enter before closing after uninstalling (used by Start Menu shortcut).",
     )
     parser.add_argument(
         "-y",

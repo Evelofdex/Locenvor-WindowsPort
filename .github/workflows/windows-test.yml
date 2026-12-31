@@ -58,31 +58,46 @@ jobs:
           $instDir = Join-Path $env:LOCALAPPDATA "Locenvor"
           $binDir = Join-Path $instDir "bin"
           $launcher = Join-Path $binDir "locenvor.cmd"
-          $shortcutPath = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Locenvor.lnk"
+          $menuFolder = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Locenvor"
+          $shortcutPath = Join-Path $menuFolder "Locenvor.lnk"
+          $uninstallShortcutPath = Join-Path $menuFolder "Uninstall Locenvor.lnk"
 
           # 1. Fresh install
           python install.py -y
           if ($LASTEXITCODE -ne 0) { throw "install.py failed with exit code $LASTEXITCODE" }
 
-          foreach ($rel in @("core.py", "win_env.py", "check_deps.py", "fast_checkDeps.py", "install.py", "LICENSE", "assets\locenvor.ico", "bin\locenvor.cmd")) {
+          foreach ($rel in @("core.py", "win_env.py", "check_deps.py", "fast_checkDeps.py", "install.py", "LICENSE", "assets\locenvor.ico", "assets\uninstall.ico", "bin\locenvor.cmd")) {
             $full = Join-Path $instDir $rel
             if (-not (Test-Path $full)) { throw "Missing installed file: $full" }
           }
 
-          # 2. Verify Start Menu / Windows Search shortcut
+          # 2. Verify Start Menu / Windows Search shortcuts
           if (-not (Test-Path $shortcutPath)) { throw "Missing Start Menu shortcut: $shortcutPath" }
+          if (-not (Test-Path $uninstallShortcutPath)) { throw "Missing Uninstall shortcut: $uninstallShortcutPath" }
           $wsh = New-Object -ComObject WScript.Shell
           $sc = $wsh.CreateShortcut($shortcutPath)
-          Write-Host "Shortcut TargetPath:       $($sc.TargetPath)"
-          Write-Host "Shortcut Arguments:        $($sc.Arguments)"
-          Write-Host "Shortcut WorkingDirectory: $($sc.WorkingDirectory)"
-          Write-Host "Shortcut IconLocation:     $($sc.IconLocation)"
+          Write-Host "App Shortcut TargetPath:       $($sc.TargetPath)"
+          Write-Host "App Shortcut Arguments:        $($sc.Arguments)"
+          Write-Host "App Shortcut WorkingDirectory: $($sc.WorkingDirectory)"
+          Write-Host "App Shortcut IconLocation:     $($sc.IconLocation)"
           if ($sc.TargetPath.ToLower() -notmatch "pythonw\.exe$") { throw "Shortcut TargetPath should end with pythonw.exe" }
           if ($sc.Arguments -notmatch "--gui") { throw "Shortcut Arguments should contain --gui" }
           if ($sc.WorkingDirectory.TrimEnd('\').ToLower() -ne $instDir.TrimEnd('\').ToLower()) {
             throw "Shortcut WorkingDirectory mismatch"
           }
           if ($sc.IconLocation -notmatch "locenvor\.ico") { throw "Shortcut IconLocation should reference locenvor.ico" }
+
+          $usc = $wsh.CreateShortcut($uninstallShortcutPath)
+          Write-Host "Uninstall TargetPath:          $($usc.TargetPath)"
+          Write-Host "Uninstall Arguments:           $($usc.Arguments)"
+          Write-Host "Uninstall WorkingDirectory:    $($usc.WorkingDirectory)"
+          Write-Host "Uninstall IconLocation:        $($usc.IconLocation)"
+          if ($usc.TargetPath.ToLower() -notmatch "cmd\.exe$") { throw "Uninstall TargetPath should end with cmd.exe" }
+          if ($usc.Arguments -notmatch "--uninstall --pause") { throw "Uninstall Arguments should contain --uninstall --pause" }
+          if ($usc.WorkingDirectory.TrimEnd('\').ToLower().StartsWith($instDir.TrimEnd('\').ToLower())) {
+            throw "Uninstall WorkingDirectory must not be inside install dir"
+          }
+          if ($usc.IconLocation -notmatch "uninstall\.ico") { throw "Uninstall IconLocation should reference uninstall.ico" }
 
           # 3. Verify HKCU PATH entry
           $userPath = (Get-ItemProperty -Path "HKCU:\Environment" -Name "Path").Path
@@ -114,7 +129,7 @@ jobs:
           python install.py --uninstall -y
           if ($LASTEXITCODE -ne 0) { throw "uninstall failed with exit code $LASTEXITCODE" }
           if (Test-Path $instDir) { throw "Install dir still exists after uninstall: $instDir" }
-          if (Test-Path $shortcutPath) { throw "Shortcut still exists after uninstall: $shortcutPath" }
+          if (Test-Path $menuFolder) { throw "Start Menu folder still exists after uninstall: $menuFolder" }
 
           $userPathAfter = (Get-ItemProperty -Path "HKCU:\Environment" -Name "Path" -ErrorAction SilentlyContinue).Path
           $pathPartsAfter = ($userPathAfter -split ";") | ForEach-Object { $_.Trim().TrimEnd('\').ToLower() }
@@ -123,7 +138,7 @@ jobs:
           }
           Write-Host "install.py install / shortcut / PATH / update / uninstall checks passed!"
 
-      - name: Test setup.bat & uninstall.bat launchers
+      - name: Test setup.bat, update.bat & uninstall.bat launchers
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -136,10 +151,19 @@ jobs:
           if (-not (Test-Path (Join-Path $batInst "core.py"))) { throw "setup.bat did not install core.py" }
           if (-not (Test-Path (Join-Path $batBin "locenvor.cmd"))) { throw "setup.bat did not create locenvor.cmd" }
 
+          New-Item -ItemType Directory -Force -Path (Join-Path $batInst "config") | Out-Null
+          Set-Content -Path (Join-Path $batInst "config\settings.json") -Value '{"theme": "dark"}' -NoNewline
+
+          cmd /c update.bat -y --install-dir "$batInst" --bin-dir "$batBin" --no-shortcut
+          if ($LASTEXITCODE -ne 0) { throw "update.bat failed with exit code $LASTEXITCODE" }
+          if ((Get-Content (Join-Path $batInst "config\settings.json") -Raw) -notmatch "dark") {
+            throw "update.bat did not preserve config\settings.json"
+          }
+
           cmd /c uninstall.bat -y --install-dir "$batInst" --bin-dir "$batBin" --no-shortcut
           if ($LASTEXITCODE -ne 0) { throw "uninstall.bat failed with exit code $LASTEXITCODE" }
           if (Test-Path $batInst) { throw "uninstall.bat did not remove $batInst" }
-          Write-Host "setup.bat & uninstall.bat tests passed!"
+          Write-Host "setup.bat, update.bat & uninstall.bat tests passed!"
 
       - name: Verify Windows Core Fonts, winget IDs & Ghostscript release URL
         shell: pwsh
