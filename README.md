@@ -178,7 +178,13 @@ Or from the cloned/extracted repo folder:
 python install.py --uninstall
 ```
 
-This stops any running local server, removes the Start Menu shortcut, removes the `bin` folder from your user `PATH`, and deletes `%LOCALAPPDATA%\Locenvor\`.
+This stops any running local server, removes the Start Menu shortcut, removes the `bin` folder from your user `PATH`, and deletes `%LOCALAPPDATA%\Locenvor\` (including the local `.venv` Python libraries).
+
+> **Note about external programs:** Uninstalling Locenvor **does not automatically uninstall the external Windows programs** installed during first-time setup. Because these external tools take up noticeably more disk space than the Python libraries, they will still remain on your PC until you remove them manually via **Settings → Apps → Installed apps** (or `winget uninstall`) if you no longer need them:
+> - **LibreOffice** *(The Document Foundation)*
+> - **Tesseract OCR** *(UB Mannheim / Tesseract-OCR)*
+> - **Ghostscript** *(Artifex Software / GPL Ghostscript)*
+> - *(Optional)* **Python 3.12** — only if `setup.bat` installed it for you and you don't use Python for anything else
 
 ## License
 
