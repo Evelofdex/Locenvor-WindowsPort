@@ -32,9 +32,20 @@ Windows already includes the core fonts (`Arial`, `Times New Roman`, `Calibri`, 
 ## How to Install
 
 1. Clone or download this repository (**Code → Download ZIP**). If you downloaded the ZIP, **extract it first** before opening the folder (it may be named `Locenvor-WindowsPort-main` instead of `Locenvor-WindowsPort`)
-2. Open the extracted folder and double-click `setup.bat`
+
+   ![Extracted Locenvor-WindowsPort-main folder](assets/readme/afterExtraction.jpeg)
+
+2. Open the extracted folder and double-click `setup.bat`, then type **`y`** and press **Enter** when prompted
+
+   ![Double-click setup.bat inside the extracted folder](assets/readme/setupBat-pointAt.png)
+
+   ![Locenvor Setup prompt](assets/readme/setupBat.png)
+
 3. After that, open the Windows search bar, search for "Locenvor", and click it
-4. *(First run only)* A one-time setup window will appear to install LibreOffice, Tesseract OCR, Ghostscript, and Python packages (Windows may show normal permission popups for those installers) — after that, future launches open straight away with no setup window
+4. *(First run only)* A one-time setup window will appear to install LibreOffice, Tesseract OCR, Ghostscript, and Python packages — type **`y`** and press **Enter** to install them (Windows may show normal permission popups for those installers). After that, future launches open straight away with no setup window
+
+   ![First-run dependency check window](assets/readme/openFirstTime-locenvor.png)
+
 5. Your default browser pops out and opens `http://localhost:3000`, which is where you use Locenvor
 6. Enjoy using Locenvor!
 
